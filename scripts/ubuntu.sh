@@ -27,27 +27,33 @@ echo "LC_ALL=en_US.UTF-8" >> /etc/default/locale
 locale-gen en_US.UTF-8
 
 apt-get install -y software-properties-common curl gnupg debian-keyring debian-archive-keyring apt-transport-https \
-ca-certificates
-
-# Install Some PPAs
-apt-add-repository ppa:ondrej/php -y
+ca-certificates lsb-release
 
 # Prepare keyrings directory
 sudo mkdir -p /etc/apt/keyrings
 
-# NodeJS
-curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | sudo gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
-echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_21.x nodistro main" | sudo tee /etc/apt/sources.list.d/nodesource.list
+curl -fsSL --retry 5 --retry-all-errors https://packages.sury.org/php/apt.gpg | sudo gpg --dearmor -o /etc/apt/keyrings/sury-php.gpg
+sudo sh -c 'echo "deb [signed-by=/etc/apt/keyrings/sury-php.gpg] https://packages.sury.org/php/ $(lsb_release -cs) main" > /etc/apt/sources.list.d/sury-php.list'
+
+# NodeJS (26.x is the current LTS)
+curl -fsSL --retry 5 --retry-all-errors https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | sudo gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
+echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_26.x nodistro main" | sudo tee /etc/apt/sources.list.d/nodesource.list
 
 # PostgreSQL
-curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /etc/apt/keyrings/postgresql.gpg
+curl -fsSL --retry 5 --retry-all-errors https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /etc/apt/keyrings/postgresql.gpg
 sudo sh -c 'echo "deb [signed-by=/etc/apt/keyrings/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+
+cat > /etc/apt/preferences.d/settler-postgis << EOF
+Package: postgresql-*-postgis-* postgis* libgdal* gdal-* libmariadb* mariadb-common
+Pin: origin apt.postgresql.org
+Pin-Priority: -1
+EOF
 
 ## Update Package Lists
 apt-get update -y
 
 # Install Some Basic Packages
-apt-get install -y build-essential dos2unix gcc git git-lfs libmcrypt4 libpcre3-dev libpng-dev chrony unzip make pv \
+apt-get install -y build-essential dos2unix gcc git git-lfs libmcrypt4 libpcre2-dev libpng-dev chrony unzip make pv \
 python3-pip re2c supervisor unattended-upgrades whois vim cifs-utils bash-completion zsh graphviz avahi-daemon tshark
 
 # Set My Timezone
@@ -568,8 +574,7 @@ else
   php8.5-enchant php8.5-fpm php8.5-gd php8.5-gmp  php8.5-interbase php8.5-intl php8.5-ldap \
   php8.5-mbstring php8.5-mysql php8.5-odbc php8.5-pgsql php8.5-phpdbg php8.5-readline \
   php8.5-snmp php8.5-soap php8.5-sqlite3 php8.5-sybase php8.5-tidy php8.5-xml php8.5-xsl \
-  php8.5-zip php8.5-imap  php8.5-pspell php8.5-xdebug php8.5-imagick php8.5-memcached php8.5-redis php8.5-xmlrpc \
-  php8.5-imap  php8.5-pspell php8.5-xdebug php8.5-imagick php8.5-memcached php8.5-redis php8.5-xmlrpc
+  php8.5-zip php8.5-imap php8.5-pspell php8.5-xdebug php8.5-imagick php8.5-memcached php8.5-redis php8.5-xmlrpc
 
   # Configure php.ini for CLI
   sed -i "s/error_reporting = .*/error_reporting = E_ALL/" /etc/php/8.5/cli/php.ini
@@ -607,6 +612,104 @@ else
 
   touch /home/vagrant/.homestead-features/php85
 
+  # PHP 8.6
+  apt-get install -y --allow-change-held-packages \
+  php8.6 php8.6-bcmath php8.6-bz2 php8.6-cgi php8.6-cli php8.6-common php8.6-curl php8.6-dba php8.6-dev \
+  php8.6-enchant php8.6-fpm php8.6-gd php8.6-gmp php8.6-interbase php8.6-intl php8.6-ldap \
+  php8.6-mbstring php8.6-mysql php8.6-odbc php8.6-pgsql php8.6-phpdbg php8.6-readline \
+  php8.6-snmp php8.6-soap php8.6-sqlite3 php8.6-sybase php8.6-tidy php8.6-xml php8.6-xsl php8.6-zip
+
+  PIE_VERSION=1.5.5
+  PIE_SHA256=2ca0dff6868f1b53c095625674deef38ac698588e0a25e4321cd834a5b7553bc
+  apt-get install -y autoconf automake libtool m4 pkg-config unzip php-pear \
+  libmagickwand-dev libmemcached-dev zlib1g-dev
+  if curl -fsSL --retry 5 --retry-all-errors -o /usr/local/bin/pie \
+      "https://github.com/php/pie/releases/download/${PIE_VERSION}/pie.phar" \
+    && echo "${PIE_SHA256}  /usr/local/bin/pie" | sha256sum -c -; then
+    chmod 755 /usr/local/bin/pie
+  else
+    rm -f /usr/local/bin/pie
+    echo "WARNING: could not download and verify PIE ${PIE_VERSION}; falling back to pecl"
+  fi
+
+  pecl channel-update pecl.php.net || true
+
+  # php_ext_enable PHPVER EXT [zend]: register a self-built extension the way
+  # Sury's packages do, so phpenmod/phpdismod and Homestead treat it the same.
+  php_ext_enable() {
+    if [ "${3:-}" = "zend" ]; then directive=zend_extension; else directive=extension; fi
+    printf '; priority=20\n%s=%s.so\n' "$directive" "$2" > "/etc/php/$1/mods-available/$2.ini"
+    phpenmod -v "$1" -s ALL "$2"
+  }
+
+  # php_ext PHPVER EXT PIE_PACKAGE PECL_PACKAGE [zend]   ("-" = no package there)
+  php_ext() {
+    if apt-cache show "php$1-$2" >/dev/null 2>&1; then
+      apt-get install -y --allow-change-held-packages "php$1-$2" && return 0
+    fi
+    if [ "$3" != "-" ] && [ -x /usr/local/bin/pie ] \
+      && php8.6 /usr/local/bin/pie install --no-interaction --skip-enable-extension \
+        --with-php-config="/usr/bin/php-config$1" "$3"; then
+      php_ext_enable "$1" "$2" "${5:-}"
+      echo "INFO: php$1 $2 built with PIE ($3)"
+      return 0
+    fi
+    if [ "$4" != "-" ] && printf '\n\n\n\n\n\n\n\n' | pecl -d "php_suffix=$1" install -f "$4"; then
+      pecl uninstall -r "$2" >/dev/null 2>&1 || true   # drop pecl's registry entry, keep the .so
+      php_ext_enable "$1" "$2" "${5:-}"
+      echo "INFO: php$1 $2 built with pecl ($4)"
+      return 0
+    fi
+    echo "WARNING: php$1 $2 is not packaged and did not build with PIE or pecl; skipping"
+    return 0
+  }
+
+  php_ext 8.6 xdebug    "xdebug/xdebug:3.6.0alpha1" xdebug zend
+  php_ext 8.6 redis     "phpredis/phpredis:dev-develop#a6ce1e60b3e81ce3b25174aa5aaefd5590dc64fd" redis
+  php_ext 8.6 imagick   "imagick/imagick:dev-master#55ed2e9fda264395636a2e27e51f31673f5566ab" imagick
+  php_ext 8.6 memcached "php-memcached/php-memcached:dev-master#0b52d3657140750fa0eddd20cdbfc6edc8fbdadd" memcached
+  php_ext 8.6 imap      - imap
+  php_ext 8.6 pspell    - pspell
+  php_ext 8.6 xmlrpc    - xmlrpc-beta
+  rm -rf "${HOME:-/root}/.config/pie" /tmp/pie_* /tmp/pear
+
+  # Configure php.ini for CLI
+  sed -i "s/error_reporting = .*/error_reporting = E_ALL/" /etc/php/8.6/cli/php.ini
+  sed -i "s/display_errors = .*/display_errors = On/" /etc/php/8.6/cli/php.ini
+  sed -i "s/memory_limit = .*/memory_limit = 512M/" /etc/php/8.6/cli/php.ini
+  sed -i "s/;date.timezone.*/date.timezone = UTC/" /etc/php/8.6/cli/php.ini
+
+  # Configure Xdebug (only if the extension was available to install)
+  if [ -f /etc/php/8.6/mods-available/xdebug.ini ]; then
+    echo "xdebug.mode = debug" >> /etc/php/8.6/mods-available/xdebug.ini
+    echo "xdebug.discover_client_host = true" >> /etc/php/8.6/mods-available/xdebug.ini
+    echo "xdebug.client_port = 9003" >> /etc/php/8.6/mods-available/xdebug.ini
+    echo "xdebug.max_nesting_level = 512" >> /etc/php/8.6/mods-available/xdebug.ini
+  fi
+  echo "opcache.revalidate_freq = 0" >> /etc/php/8.6/mods-available/opcache.ini
+
+  # Configure php.ini for FPM
+  sed -i "s/error_reporting = .*/error_reporting = E_ALL/" /etc/php/8.6/fpm/php.ini
+  sed -i "s/display_errors = .*/display_errors = On/" /etc/php/8.6/fpm/php.ini
+  sed -i "s/;cgi.fix_pathinfo=1/cgi.fix_pathinfo=0/" /etc/php/8.6/fpm/php.ini
+  sed -i "s/memory_limit = .*/memory_limit = 512M/" /etc/php/8.6/fpm/php.ini
+  sed -i "s/upload_max_filesize = .*/upload_max_filesize = 100M/" /etc/php/8.6/fpm/php.ini
+  sed -i "s/post_max_size = .*/post_max_size = 100M/" /etc/php/8.6/fpm/php.ini
+  sed -i "s/;date.timezone.*/date.timezone = UTC/" /etc/php/8.6/fpm/php.ini
+
+  printf "[openssl]\n" | tee -a /etc/php/8.6/fpm/php.ini
+  printf "openssl.cainfo = /etc/ssl/certs/ca-certificates.crt\n" | tee -a /etc/php/8.6/fpm/php.ini
+  printf "[curl]\n" | tee -a /etc/php/8.6/fpm/php.ini
+  printf "curl.cainfo = /etc/ssl/certs/ca-certificates.crt\n" | tee -a /etc/php/8.6/fpm/php.ini
+
+  # Configure FPM
+  sed -i "s/user = www-data/user = vagrant/" /etc/php/8.6/fpm/pool.d/www.conf
+  sed -i "s/group = www-data/group = vagrant/" /etc/php/8.6/fpm/pool.d/www.conf
+  sed -i "s/listen\.owner.*/listen.owner = vagrant/" /etc/php/8.6/fpm/pool.d/www.conf
+  sed -i "s/listen\.group.*/listen.group = vagrant/" /etc/php/8.6/fpm/pool.d/www.conf
+  sed -i "s/;listen\.mode.*/listen.mode = 0666/" /etc/php/8.6/fpm/pool.d/www.conf
+
+  touch /home/vagrant/.homestead-features/php86
 
   # Disable old PHP FPM
   systemctl disable php5.6-fpm
@@ -620,15 +723,16 @@ else
   systemctl disable php8.2-fpm
   systemctl disable php8.3-fpm
   systemctl disable php8.4-fpm
+  systemctl disable php8.5-fpm
 
-  update-alternatives --set php /usr/bin/php8.5
-  update-alternatives --set php-config /usr/bin/php-config8.5
-  update-alternatives --set phpize /usr/bin/phpize8.5
+  update-alternatives --set php /usr/bin/php8.6
+  update-alternatives --set php-config /usr/bin/php-config8.6
+  update-alternatives --set phpize /usr/bin/phpize8.6
 
   # Install Composer
   curl -sS https://getcomposer.org/installer | php
   mv composer.phar /usr/local/bin/composer
-  chown -R vagrant:vagrant /home/vagrant/.config
+  mkdir -p /home/vagrant/.config && chown -R vagrant:vagrant /home/vagrant/.config
 
   # Install Global Packages
   sudo su vagrant <<'EOF'
@@ -643,7 +747,7 @@ EOF
   sed -i "s/www-data/vagrant/" /etc/apache2/envvars
 
   # Enable FPM
-  a2enconf php8.5-fpm
+  a2enconf php8.6-fpm
 
   # Assume user wants mode_rewrite support
   sudo a2enmod rewrite
@@ -686,15 +790,15 @@ EOF
   sed -i "s/# server_names_hash_bucket_size.*/server_names_hash_bucket_size 64;/" /etc/nginx/nginx.conf
   sed -i "s/sendfile on;/sendfile on; client_max_body_size 100M;/" /etc/nginx/nginx.conf
 
-  sed -i "s/user = www-data/user = vagrant/" /etc/php/8.4/fpm/pool.d/www.conf
-  sed -i "s/group = www-data/group = vagrant/" /etc/php/8.4/fpm/pool.d/www.conf
+  sed -i "s/user = www-data/user = vagrant/" /etc/php/8.6/fpm/pool.d/www.conf
+  sed -i "s/group = www-data/group = vagrant/" /etc/php/8.6/fpm/pool.d/www.conf
 
-  sed -i "s/listen\.owner.*/listen.owner = vagrant/" /etc/php/8.4/fpm/pool.d/www.conf
-  sed -i "s/listen\.group.*/listen.group = vagrant/" /etc/php/8.4/fpm/pool.d/www.conf
-  sed -i "s/;listen\.mode.*/listen.mode = 0666/" /etc/php/8.4/fpm/pool.d/www.conf
+  sed -i "s/listen\.owner.*/listen.owner = vagrant/" /etc/php/8.6/fpm/pool.d/www.conf
+  sed -i "s/listen\.group.*/listen.group = vagrant/" /etc/php/8.6/fpm/pool.d/www.conf
+  sed -i "s/;listen\.mode.*/listen.mode = 0666/" /etc/php/8.6/fpm/pool.d/www.conf
 
   service nginx restart
-  service php8.4-fpm restart
+  service php8.6-fpm restart
 
   # Add Vagrant User To WWW-Data
   usermod -a -G www-data vagrant
@@ -729,12 +833,18 @@ else
   echo "mysql-server mysql-server/root_password_again password secret" | debconf-set-selections
   apt-get install -y mysql-server
 
-  # Configure MySQL 8 Remote Access and Native Pluggable Authentication
+  # Configure MySQL 8.4 Remote Access and Native Pluggable Authentication.
+  # 8.4 removed the old default-auth-plugin option (the server will not start
+  # with it) and ships mysql_native_password disabled. Re-enable it and keep it the
+  # default so the PHP 5.6-7.3 clients, which lack caching_sha2, can still log in.
   cat > /etc/mysql/conf.d/mysqld.cnf << EOF
 [mysqld]
 bind-address = 0.0.0.0
 disable_log_bin
-default_authentication_plugin = mysql_native_password
+mysql_native_password = ON
+authentication_policy = mysql_native_password,,
+# SET GLOBAL time_zone below does not survive a restart; this does.
+default-time-zone = '+00:00'
 EOF
 
   # Configure MySQL Password Lifetime
@@ -796,7 +906,6 @@ else
   apt-get install -y mariadb-server mariadb-client
 
   # Configure Maria Remote Access and ignore db dirs
-  sed -i "s/bind-address            = 127.0.0.1/bind-address            = 0.0.0.0/" /etc/mysql/mariadb.conf.d/50-server.cnf
   cat > /etc/mysql/mariadb.conf.d/50-server.cnf << EOF
 [mysqld]
 bind-address = 0.0.0.0
@@ -825,15 +934,15 @@ fi
 if "$SKIP_POSTGRESQL"; then
   echo "SKIP_POSTGRESQL is being used, so we're not installing PostgreSQL"
 else
-  # Install Postgres 16
-  apt-get install -y postgresql-16 postgresql-server-dev-16 postgresql-16-postgis-3 postgresql-16-postgis-3-scripts
+  # Install Postgres 18 (current stable; 19 is still a release candidate)
+  apt-get install -y postgresql-18 postgresql-server-dev-18 postgresql-18-postgis-3 postgresql-18-postgis-3-scripts
 
   # Configure Postgres Users
   sudo -u postgres psql -c "CREATE ROLE homestead LOGIN PASSWORD 'secret' SUPERUSER INHERIT NOCREATEDB NOCREATEROLE NOREPLICATION;"
 
   # Configure Postgres Remote Access
-  sed -i "s/#listen_addresses = 'localhost'/listen_addresses = '*'/g" /etc/postgresql/16/main/postgresql.conf
-  echo "host    all             all             10.0.2.2/32               md5" | tee -a /etc/postgresql/16/main/pg_hba.conf
+  sed -i "s/#listen_addresses = 'localhost'/listen_addresses = '*'/g" /etc/postgresql/18/main/postgresql.conf
+  echo "host    all             all             10.0.2.2/32               md5" | tee -a /etc/postgresql/18/main/pg_hba.conf
 
   sudo -u postgres /usr/bin/createdb --echo --owner=homestead homestead
   service postgresql restart
@@ -850,12 +959,12 @@ service redis-server start
 sed -i "s/#START=yes/START=yes/" /etc/default/beanstalkd
 
 # Install Golang
-if [[ "$ARCH" == "aarch64" ]]; then
+if [ "$ARCH" = "aarch64" ]; then
     GOLANG_LATEST_STABLE_VERSION=$(curl https://go.dev/dl/?mode=json | grep -o 'go.*.linux-arm64.tar.gz' | head -n 1 | tr -d '\r\n')
-    wget https://dl.google.com/go/${GOLANG_LATEST_STABLE_VERSION} -O golang.tar.gz
+    curl -fsSL --retry 5 --retry-all-errors -o golang.tar.gz https://dl.google.com/go/${GOLANG_LATEST_STABLE_VERSION}
 else
     GOLANG_LATEST_STABLE_VERSION=$(curl https://go.dev/dl/?mode=json | grep -o 'go.*.linux-amd64.tar.gz' | head -n 1 | tr -d '\r\n')
-    wget https://dl.google.com/go/${GOLANG_LATEST_STABLE_VERSION} -O golang.tar.gz
+    curl -fsSL --retry 5 --retry-all-errors -o golang.tar.gz https://dl.google.com/go/${GOLANG_LATEST_STABLE_VERSION}
 fi
 
 tar -C /usr/local -xzf golang.tar.gz go
@@ -892,7 +1001,7 @@ service supervisor start
 curl -fsSL https://ngrok-agent.s3.amazonaws.com/ngrok.asc | sudo gpg --dearmor -o /etc/apt/keyrings/ngrok.gpg
 echo "deb [signed-by=/etc/apt/keyrings/ngrok.gpg] https://ngrok-agent.s3.amazonaws.com buster main" | sudo tee /etc/apt/sources.list.d/ngrok.list
 apt-get update
-apt-get install ngrok
+apt-get install -y ngrok
 
 # Install & Configure Postfix
 echo "postfix postfix/mailname string homestead.test" | debconf-set-selections
@@ -924,13 +1033,13 @@ chown -R vagrant:vagrant /usr/local/bin
 dpkg --list \
     | awk '{ print $2 }' \
     | grep linux-source \
-    | xargs apt-get -y purge;
+    | xargs -r apt-get -y purge;
 
 # delete docs packages
 dpkg --list \
     | awk '{ print $2 }' \
     | grep -- '-doc$' \
-    | xargs apt-get -y purge;
+    | xargs -r apt-get -y purge;
 
 # Delete obsolete networking
 apt-get -y purge ppp pppconfig pppoeconf
@@ -964,7 +1073,22 @@ rm -rf /usr/share/doc/*
 find /var/cache -type f -exec rm -rf {} \;
 
 # delete any logs that have built up during the install
-find /var/log/ -name *.log -exec rm -f {} \;
+find /var/log/ -name '*.log' -exec rm -f {} \;
+
+if [ -d /usr/lib/dracut/modules.d ]; then
+  cat > /etc/dracut.conf.d/10-no-network.conf <<'_EOF_'
+# Homestead: the root disk is local, so keep networking out of the initrd.
+omit_dracutmodules+=" net-lib systemd-networkd dyn-netconf "
+_EOF_
+  update-initramfs -u -k all
+fi
+
+# The installer copies its own boot arguments ("autoinstall ds=nocloud-net;s=http://<build host>/")
+# into the installed GRUB config. Remove them so they don't ship in the box.
+if grep -q 'autoinstall' /etc/default/grub; then
+  sed -i -E 's/ ?autoinstall//; s/ ?ds=nocloud-net[^"]*//' /etc/default/grub
+  update-grub
+fi
 
 # Disable sleep https://github.com/laravel/homestead/issues/1624
 systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
@@ -978,5 +1102,9 @@ truncate -s 0 /etc/machine-id
 
 # Enable Swap Memory
 /bin/dd if=/dev/zero of=/var/swap.1 bs=1M count=1024
+chmod 600 /var/swap.1
 /sbin/mkswap /var/swap.1
 /sbin/swapon /var/swap.1
+
+# Release the blocks of everything deleted during the build.
+fstrim -av || true
